@@ -26,70 +26,70 @@ abstract class AbstractApm implements ApmInterface
      * @var Request|null
      */
     protected ?Request $request = null;
-    
+
     /**
      * APM provider name from environment variable
      * 
      * @var string|null
      */
     protected ?string $apmName = null;
-    
+
     /**
      * Whether APM is enabled
      * 
      * @var bool
      */
     protected bool $enabled = false;
-    
+
     /**
      * Sample rate (0.0 to 1.0, where 1.0 = 100%)
      * 
      * @var float
      */
     protected float $sampleRate = 1.0;
-    
+
     /**
      * Whether to trace response data
      * 
      * @var bool
      */
     protected bool $traceResponse = false;
-    
+
     /**
      * Whether to trace database queries
      * 
      * @var bool
      */
     protected bool $traceDbQuery = false;
-    
+
     /**
      * Whether to trace request body
      * 
      * @var bool
      */
     protected bool $traceRequestBody = false;
-    
+
     /**
      * Current trace ID
      * 
      * @var string|null
      */
     protected ?string $traceId = null;
-    
+
     /**
      * Root span for HTTP request (managed internally)
      * 
      * @var array<string, mixed>
      */
     protected array $rootSpan = [];
-    
+
     /**
      * Cached value of mt_getrandmax() for performance
      * 
      * @var float|null
      */
     private static ?float $cachedRandMax = null;
-    
+
     /**
      * Batched traces waiting to be sent
      * Structure: ['provider_name' => [trace1, trace2, ...]]
@@ -97,14 +97,14 @@ abstract class AbstractApm implements ApmInterface
      * @var array<string, array<int, array<string, mixed>>>
      */
     private static array $batchedTraces = [];
-    
+
     /**
      * Last batch send time (Unix timestamp)
      * 
      * @var float|null
      */
     private static ?float $lastBatchSendTime = null;
-    
+
     /**
      * Batch send interval in seconds (default: 5)
      * Configurable via APM_SEND_INTERVAL environment variable
@@ -112,14 +112,14 @@ abstract class AbstractApm implements ApmInterface
      * @var int
      */
     private static ?int $batchSendInterval = null;
-    
+
     /**
      * Total traces sent per provider (for tracking/debugging)
      * 
      * @var array<string, int>
      */
     private static array $totalTracesSent = [];
-    
+
     /**
      * Constructor - Initializes APM provider from environment variables
      * 
@@ -132,44 +132,44 @@ abstract class AbstractApm implements ApmInterface
     public function __construct(?Request $request = null, array $config = [])
     {
         $this->request = $request;
-        
+
         // Set properties from config array (if provided) or environment variables
         // Config array takes precedence for runtime overrides
         $apmNameValue = $config['apm_name'] ?? $_ENV['APM_NAME'] ?? null;
         $this->apmName = is_string($apmNameValue) ? $apmNameValue : null;
-        
+
         // Parse enabled flag (handle string 'true'/'false' or boolean)
         $enabledValue = $config['enabled'] ?? $_ENV['APM_ENABLED'] ?? 'true';
-        $this->enabled = is_string($enabledValue) ? ($enabledValue === 'true' || $enabledValue === '1') : (bool)$enabledValue;
-        
+        $this->enabled = is_string($enabledValue) ? ($enabledValue === 'true' || $enabledValue === '1') : (bool) $enabledValue;
+
         // Parse sample rate (convert to float and clamp between 0.0 and 1.0)
         $sampleRateValue = $config['sample_rate'] ?? $_ENV['APM_SAMPLE_RATE'] ?? 1.0;
-        $this->sampleRate = is_numeric($sampleRateValue) ? max(0.0, min(1.0, (float)$sampleRateValue)) : 1.0;
-        
+        $this->sampleRate = is_numeric($sampleRateValue) ? max(0.0, min(1.0, (float) $sampleRateValue)) : 1.0;
+
         // Parse boolean flags (handle string 'true'/'false' or boolean)
         $traceResponseValue = $config['trace_response'] ?? $_ENV['APM_TRACE_RESPONSE'] ?? false;
-        $this->traceResponse = is_string($traceResponseValue) ? ($traceResponseValue === 'true' || $traceResponseValue === '1') : (bool)$traceResponseValue;
-        
+        $this->traceResponse = is_string($traceResponseValue) ? ($traceResponseValue === 'true' || $traceResponseValue === '1') : (bool) $traceResponseValue;
+
         $traceDbQueryValue = $config['trace_db_query'] ?? $_ENV['APM_TRACE_DB_QUERY'] ?? false;
-        $this->traceDbQuery = is_string($traceDbQueryValue) ? ($traceDbQueryValue === 'true' || $traceDbQueryValue === '1') : (bool)$traceDbQueryValue;
-        
+        $this->traceDbQuery = is_string($traceDbQueryValue) ? ($traceDbQueryValue === 'true' || $traceDbQueryValue === '1') : (bool) $traceDbQueryValue;
+
         $traceRequestBodyValue = $config['trace_request_body'] ?? $_ENV['APM_TRACE_REQUEST_BODY'] ?? false;
-        $this->traceRequestBody = is_string($traceRequestBodyValue) ? ($traceRequestBodyValue === 'true' || $traceRequestBodyValue === '1') : (bool)$traceRequestBodyValue;
-        
+        $this->traceRequestBody = is_string($traceRequestBodyValue) ? ($traceRequestBodyValue === 'true' || $traceRequestBodyValue === '1') : (bool) $traceRequestBodyValue;
+
         // Load provider-specific configuration from environment variables
         $this->loadConfiguration($config);
-        
+
         // Store instance in Request object for sharing
         if ($this->request !== null) {
             $this->request->apm = $this;
         }
-        
+
         // Automatically initialize root trace if Request is provided and tracing is enabled
         if ($this->request !== null && $this->isEnabled()) {
             $this->initializeRootTrace();
         }
     }
-    
+
     /**
      * Force send all batched traces on shutdown (static method)
      * This should be called from shutdown handlers or server shutdown events
@@ -189,7 +189,7 @@ abstract class AbstractApm implements ApmInterface
         // Clear batches on shutdown to prevent memory leaks
         self::$batchedTraces = [];
     }
-    
+
     /**
      * Initialize APM provider with configuration (for setup/configuration via CLI/GUI)
      * 
@@ -207,17 +207,17 @@ abstract class AbstractApm implements ApmInterface
         try {
             // Load provider-specific configuration
             $this->loadConfiguration($config);
-            
+
             // Store instance in Request object for sharing (if Request is available)
             if ($this->request !== null) {
                 $this->request->apm = $this;
             }
-            
+
             // Automatically initialize root trace if Request is provided and tracing is enabled
             if ($this->request !== null && $this->isEnabled()) {
                 $this->initializeRootTrace();
             }
-            
+
             return true;
         } catch (\Throwable $e) {
             // Log error in dev environment
@@ -227,7 +227,7 @@ abstract class AbstractApm implements ApmInterface
             return false;
         }
     }
-    
+
     /**
      * Load provider-specific configuration
      * 
@@ -238,7 +238,7 @@ abstract class AbstractApm implements ApmInterface
      * @return void
      */
     abstract protected function loadConfiguration(array $config = []): void;
-    
+
     /**
      * Initialize root trace from Request object
      * 
@@ -248,7 +248,7 @@ abstract class AbstractApm implements ApmInterface
      * @return void
      */
     abstract protected function initializeRootTrace(): void;
-    
+
     /**
      * Check if APM is enabled
      * 
@@ -258,7 +258,7 @@ abstract class AbstractApm implements ApmInterface
     {
         return $this->enabled;
     }
-    
+
     /**
      * Check if response tracing is enabled
      * 
@@ -268,7 +268,7 @@ abstract class AbstractApm implements ApmInterface
     {
         return $this->traceResponse;
     }
-    
+
     /**
      * Check if database query tracing is enabled
      * 
@@ -278,7 +278,7 @@ abstract class AbstractApm implements ApmInterface
     {
         return $this->traceDbQuery;
     }
-    
+
     /**
      * Check if request body tracing is enabled
      * 
@@ -288,7 +288,7 @@ abstract class AbstractApm implements ApmInterface
     {
         return $this->traceRequestBody;
     }
-    
+
     /**
      * Get current trace ID
      * 
@@ -298,7 +298,7 @@ abstract class AbstractApm implements ApmInterface
     {
         return $this->traceId;
     }
-    
+
     /**
      * Get request body for tracing (reconstructs from parsed data)
      * 
@@ -315,10 +315,10 @@ abstract class AbstractApm implements ApmInterface
         if ($this->request === null) {
             return null;
         }
-        
+
         try {
             $method = $this->request->getMethod();
-            
+
             // Get body data based on method
             $bodyData = null;
             if ($method === 'POST' && !empty($this->request->post)) {
@@ -328,17 +328,17 @@ abstract class AbstractApm implements ApmInterface
             } elseif ($method === 'PATCH' && !empty($this->request->patch)) {
                 $bodyData = $this->request->patch;
             }
-            
+
             if ($bodyData === null) {
                 return null;
             }
-            
+
             // Always try to format as JSON first (more readable in traces)
             $json = json_encode($bodyData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
             if ($json !== false) {
                 return $json;
             }
-            
+
             // Fallback to URL-encoded format if JSON encoding fails
             return http_build_query($bodyData);
         } catch (\Throwable $e) {
@@ -349,7 +349,7 @@ abstract class AbstractApm implements ApmInterface
             return null;
         }
     }
-    
+
     /**
      * Check if request should be sampled
      * 
@@ -361,28 +361,28 @@ abstract class AbstractApm implements ApmInterface
         if (!$this->isEnabled()) {
             return false;
         }
-        
+
         // Always sample errors regardless of sample rate
         if ($forceSample) {
             return true;
         }
-        
+
         if ($this->sampleRate >= 1.0) {
             return true;
         }
-        
+
         if ($this->sampleRate <= 0.0) {
             return false;
         }
-        
+
         // Cache mt_getrandmax() result - it's a constant that never changes
         if (self::$cachedRandMax === null) {
-            self::$cachedRandMax = (float)mt_getrandmax();
+            self::$cachedRandMax = (float) mt_getrandmax();
         }
-        
+
         return (mt_rand() / self::$cachedRandMax) < $this->sampleRate;
     }
-    
+
     /**
      * Parse boolean flag from config array or environment variable(s)
      * Handles both string ('true', '1', 'false', '0') and boolean values
@@ -396,18 +396,18 @@ abstract class AbstractApm implements ApmInterface
      */
     protected function parseBooleanFlag(array $config, string $configKey, string $envKey, bool $default = false, ?string $envKey2 = null): bool
     {
-        $value = $config[$configKey] 
-            ?? $_ENV[$envKey] 
+        $value = $config[$configKey]
+            ?? $_ENV[$envKey]
             ?? ($envKey2 !== null ? ($_ENV[$envKey2] ?? null) : null)
             ?? $default;
-        
+
         if (is_string($value)) {
             return $value === 'true' || $value === '1';
         }
-        
-        return (bool)$value;
+
+        return (bool) $value;
     }
-    
+
     /**
      * Parse sample rate from config array or environment variable
      * Clamps value between 0.0 and 1.0
@@ -420,15 +420,15 @@ abstract class AbstractApm implements ApmInterface
     protected function parseSampleRate(array $config, string $envKey, float $default = 1.0): float
     {
         $sampleRate = $config['sample_rate'] ?? $_ENV[$envKey] ?? $default;
-        
+
         if (!is_numeric($sampleRate)) {
             return $default;
         }
-        
-        $rate = (float)$sampleRate;
+
+        $rate = (float) $sampleRate;
         return max(0.0, min(1.0, $rate));
     }
-    
+
     /**
      * Determine span status from HTTP status code
      * 
@@ -439,7 +439,7 @@ abstract class AbstractApm implements ApmInterface
     {
         return $statusCode >= 400 ? self::STATUS_ERROR : self::STATUS_OK;
     }
-    
+
     /**
      * Limit string size for tracing (to avoid huge traces)
      * 
@@ -453,14 +453,14 @@ abstract class AbstractApm implements ApmInterface
     {
         // Get max length from environment variable (default: 2000)
         $maxLength = self::getMaxStringLength();
-        
+
         if (strlen($value) > $maxLength) {
             // Truncate to maxLength - 3 to make room for '...'
             return substr($value, 0, $maxLength - 3) . '...';
         }
         return $value;
     }
-    
+
     /**
      * Get maximum string length for tracing from environment variable
      * 
@@ -471,16 +471,16 @@ abstract class AbstractApm implements ApmInterface
      */
     private static function getMaxStringLength(): int
     {
-        $envValue = $_ENV['APM_MAX_STRING_LENGTH'] ??  null;
-        
+        $envValue = $_ENV['APM_MAX_STRING_LENGTH'] ?? null;
+
         if ($envValue === null) {
             return 2000; // Default value
         }
-        
+
         // Parse as integer, use default if not numeric
-        return is_numeric($envValue) ? (int)$envValue : 2000;
+        return is_numeric($envValue) ? (int) $envValue : 2000;
     }
-    
+
     /**
      * Get the Request object
      * 
@@ -490,11 +490,11 @@ abstract class AbstractApm implements ApmInterface
     {
         return $this->request;
     }
-    
+
     // ==========================================
     // Batching System (Time-based)
     // ==========================================
-    
+
     /**
      * Get batch send interval from environment variable
      * Default: 5 seconds
@@ -506,7 +506,7 @@ abstract class AbstractApm implements ApmInterface
         if (self::$batchSendInterval === null) {
             $envValue = $_ENV['APM_SEND_INTERVAL'] ?? null;
             if ($envValue !== null && is_numeric($envValue)) {
-                $interval = (int)$envValue;
+                $interval = (int) $envValue;
                 self::$batchSendInterval = max(1, $interval); // Minimum 1 second
             } else {
                 self::$batchSendInterval = 5; // Default 5 seconds
@@ -514,7 +514,7 @@ abstract class AbstractApm implements ApmInterface
         }
         return self::$batchSendInterval;
     }
-    
+
     /**
      * Add trace to batch for later sending
      * 
@@ -526,23 +526,36 @@ abstract class AbstractApm implements ApmInterface
         if (empty($tracePayload)) {
             return;
         }
-        
+
         $providerName = $this->apmName ?? 'unknown';
-        
+
         // Initialize batch for this provider if needed
         if (!isset(self::$batchedTraces[$providerName])) {
             self::$batchedTraces[$providerName] = [];
         }
-        
+
+        // In Swoole: limit batch size to prevent unbounded memory growth
+        // Since batches aren't sent in Swoole (until flush), we need to limit accumulation
+        $isSwooleEnvironment = extension_loaded('openswoole') || extension_loaded('swoole');
+        $maxBatchSize = 50; // Maximum traces per batch in Swoole
+
+        if ($isSwooleEnvironment && count(self::$batchedTraces[$providerName]) >= $maxBatchSize) {
+            // Drop oldest trace to make room (FIFO)
+            array_shift(self::$batchedTraces[$providerName]);
+            if (ProjectHelper::isDevEnvironment()) {
+                error_log("APM: Batch size limit reached ({$maxBatchSize}) for {$providerName} - dropping oldest trace");
+            }
+        }
+
         // Add trace to batch
         self::$batchedTraces[$providerName][] = $tracePayload;
-        
+
         // Initialize last send time if not set
         if (self::$lastBatchSendTime === null) {
             self::$lastBatchSendTime = microtime(true);
         }
     }
-    
+
     /**
      * Check if batch should be sent (time-based)
      * 
@@ -553,7 +566,7 @@ abstract class AbstractApm implements ApmInterface
         if (empty(self::$batchedTraces)) {
             return false;
         }
-        
+
         // If last send time not set, set it now
         if (self::$lastBatchSendTime === null) {
             self::$lastBatchSendTime = microtime(true);
@@ -562,20 +575,20 @@ abstract class AbstractApm implements ApmInterface
             }
             return false;
         }
-        
+
         $interval = self::getBatchSendInterval();
         $elapsed = microtime(true) - self::$lastBatchSendTime;
         $shouldSend = $elapsed >= $interval;
-        
+
         if (ProjectHelper::isDevEnvironment() && $shouldSend) {
             $providerName = $this->apmName ?? 'unknown';
             $traces = self::$batchedTraces[$providerName] ?? [];
             error_log("APM: shouldSendBatch = true - {$providerName} has " . count($traces) . " traces, elapsed: " . round($elapsed, 2) . "s (interval: {$interval}s)");
         }
-        
+
         return $shouldSend;
     }
-    
+
     /**
      * Send batch if needed (time-based check)
      * This should be called periodically (e.g., after each flush)
@@ -584,14 +597,25 @@ abstract class AbstractApm implements ApmInterface
      */
     protected function sendBatchIfNeeded(): void
     {
+        // In Swoole: skip all batch operations to avoid any overhead
+        // We rely on the explicit flush() called by OpenSwooleServer at the end of the request
+        $isSwooleEnvironment = extension_loaded('openswoole') || extension_loaded('swoole');
+
+        if ($isSwooleEnvironment) {
+            // In Swoole: Skip all batch operations (checking and sending)
+            // This prevents any overhead and connection pool issues
+            // Batches will accumulate (with size limit) but won't be sent until flush()
+            return;
+        }
+
         if (!$this->shouldSendBatch()) {
             // Log in dev environment to help debug batching
             if (ProjectHelper::isDevEnvironment()) {
                 $providerName = $this->apmName ?? 'unknown';
                 $traces = self::$batchedTraces[$providerName] ?? [];
                 if (!empty($traces)) {
-                    $elapsed = self::$lastBatchSendTime !== null 
-                        ? microtime(true) - self::$lastBatchSendTime 
+                    $elapsed = self::$lastBatchSendTime !== null
+                        ? microtime(true) - self::$lastBatchSendTime
                         : 0;
                     $interval = self::getBatchSendInterval();
                     $remaining = max(0, $interval - $elapsed);
@@ -600,17 +624,17 @@ abstract class AbstractApm implements ApmInterface
             }
             return;
         }
-        
+
         // Log that we're about to send
         if (ProjectHelper::isDevEnvironment()) {
             $providerName = $this->apmName ?? 'unknown';
             $traces = self::$batchedTraces[$providerName] ?? [];
             error_log("APM: Sending batch now - {$providerName} has " . count($traces) . " traces to send");
         }
-        
+
         $this->sendBatch();
     }
-    
+
     /**
      * Send all batched traces for this provider
      * 
@@ -619,49 +643,49 @@ abstract class AbstractApm implements ApmInterface
     protected function sendBatch(): void
     {
         $providerName = $this->apmName ?? 'unknown';
-        
+
         // Get traces for this provider
         $traces = self::$batchedTraces[$providerName] ?? [];
-        
+
         if (empty($traces)) {
             return;
         }
-        
+
         try {
             // Build batch payload (provider-specific)
             $batchPayload = $this->buildBatchPayload($traces);
-            
+
             if (empty($batchPayload)) {
                 // Clear batch even if payload is empty
                 self::$batchedTraces[$providerName] = [];
                 self::$lastBatchSendTime = microtime(true);
                 return;
             }
-            
+
             // Get endpoint and headers (provider-specific)
             $endpoint = $this->getBatchEndpoint();
             $headers = $this->getBatchHeaders();
-            
+
             if (empty($endpoint)) {
                 error_log("APM: Cannot send batch - endpoint not configured for provider: {$providerName}");
                 self::$batchedTraces[$providerName] = [];
                 self::$lastBatchSendTime = microtime(true);
                 return;
             }
-            
-            // Send batch using ApiCall (synchronous)
-            $this->sendBatchViaApiCall($endpoint, $batchPayload, $headers);
-            
+
+            // Send batch using AsyncApiCall (fire-and-forget)
+            $this->sendBatchAsync($endpoint, $batchPayload, $headers);
+
             // Clear batch after successful send
             $traceCount = count($traces);
-            
+
             // Track total traces sent per provider
             self::$totalTracesSent[$providerName] = (self::$totalTracesSent[$providerName] ?? 0) + $traceCount;
             $totalSent = self::$totalTracesSent[$providerName];
-            
+
             self::$batchedTraces[$providerName] = [];
             self::$lastBatchSendTime = microtime(true);
-            
+
             // Always log successful sends to track trace counts
             error_log("APM: Batch sent successfully - Provider: {$providerName}, Traces in batch: {$traceCount}, Total sent: {$totalSent}");
         } catch (\Throwable $e) {
@@ -669,50 +693,42 @@ abstract class AbstractApm implements ApmInterface
             error_log("APM: Failed to send batch for provider {$providerName}: " . $e->getMessage());
         }
     }
-    
+
     /**
-     * Send batch via ApiCall (synchronous)
+     * Send batch via AsyncApiCall (Fire-and-Forget)
      * 
      * @param string $endpoint API endpoint URL
      * @param array<string, mixed> $payload Batch payload
      * @param array<string, string> $headers HTTP headers
      * @return void
      */
-    private function sendBatchViaApiCall(string $endpoint, array $payload, array $headers): void
+    private function sendBatchAsync(string $endpoint, array $payload, array $headers): void
     {
-        $apiCall = new \Gemvc\Http\ApiCall();
-        
-        // Set headers
-        foreach ($headers as $key => $value) {
-            $apiCall->header[$key] = $value;
-        }
-        
-        // Set timeouts (5s connect, 10s total)
-        $apiCall->setTimeouts(5, 10);
-        
-        // Send POST request with JSON payload
-        $jsonPayload = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if ($jsonPayload === false) {
-            throw new \Exception("Failed to encode batch payload to JSON");
-        }
-        
-        $response = $apiCall->postRaw($endpoint, $jsonPayload, 'application/json');
-        
-        if ($response === false || $apiCall->http_response_code < 200 || $apiCall->http_response_code >= 400) {
-            $error = $apiCall->error ?? 'Unknown error';
-            $code = $apiCall->http_response_code ?? 0;
-            $responseBody = is_string($response) ? substr($response, 0, 500) : 'No response body';
-            error_log("APM: Batch send failed - HTTP {$code}: {$error}. Response: {$responseBody}");
-            throw new \Exception("Batch send failed - HTTP {$code}: {$error}");
-        }
-        
-        // Log successful sends in dev environment for debugging
-        if (ProjectHelper::isDevEnvironment()) {
-            $responsePreview = is_string($response) ? substr($response, 0, 200) : 'No response';
-            error_log("APM: Batch sent successfully - HTTP {$apiCall->http_response_code}. Response preview: {$responsePreview}");
+        try {
+            $async = new \Gemvc\Http\AsyncApiCall();
+
+            // Set timeouts (5s connect, 10s total) - keeps it short for APM
+            $async->setTimeouts(5, 10);
+
+            // Add POST request with automatic JSON encoding
+            // The header 'Content-Type: application/json' is automatically handled by addPost
+            $async->addPost('apm_batch_send', $endpoint, $payload, $headers);
+
+            // Fire and forget - executes in background without blocking
+            $async->fireAndForget();
+
+            // Log successful initiation in dev environment
+            if (ProjectHelper::isDevEnvironment()) {
+                error_log("APM: Async batch sending initiated for " . count($payload) . " traces");
+            }
+        } catch (\Throwable $e) {
+            // Silently fail - don't let APM break the application
+            if (ProjectHelper::isDevEnvironment()) {
+                error_log("APM: Async batch send failed to initiate: " . $e->getMessage());
+            }
         }
     }
-    
+
     /**
      * Force send batch immediately (for shutdown/flush scenarios)
      * 
@@ -722,21 +738,21 @@ abstract class AbstractApm implements ApmInterface
     {
         $providerName = $this->apmName ?? 'unknown';
         $traces = self::$batchedTraces[$providerName] ?? [];
-        
+
         if (empty($traces)) {
             if (ProjectHelper::isDevEnvironment()) {
                 error_log("APM: forceSendBatch called but no traces queued for {$providerName}");
             }
             return;
         }
-        
+
         if (ProjectHelper::isDevEnvironment()) {
             error_log("APM: forceSendBatch - forcing immediate send for {$providerName} with " . count($traces) . " traces");
         }
-        
+
         $this->sendBatch();
     }
-    
+
     /**
      * Build batch payload from multiple traces
      * Each provider must implement this to combine multiple traces into a single payload
@@ -745,7 +761,7 @@ abstract class AbstractApm implements ApmInterface
      * @return array<string, mixed> Combined batch payload
      */
     abstract protected function buildBatchPayload(array $traces): array;
-    
+
     /**
      * Get endpoint URL for batch sending
      * Each provider must implement this to return its API endpoint
@@ -753,7 +769,7 @@ abstract class AbstractApm implements ApmInterface
      * @return string API endpoint URL
      */
     abstract protected function getBatchEndpoint(): string;
-    
+
     /**
      * Get HTTP headers for batch sending (e.g., API key)
      * Each provider must implement this to return required headers
