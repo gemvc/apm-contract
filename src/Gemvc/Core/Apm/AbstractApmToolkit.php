@@ -140,7 +140,7 @@ abstract class AbstractApmToolkit implements ApmToolkitInterface
     /**
      * Get provider-specific API key environment variable name
      * 
-     * Override this in provider toolkits to return the provider-specific env var name.
+     * Override this in provider toolkit to return the provider-specific env var name.
      * Example: For TraceKit, return 'TRACEKIT_API_KEY'
      * 
      * @return string|null Provider-specific env var name, or null to use only APM_API_KEY
@@ -150,7 +150,7 @@ abstract class AbstractApmToolkit implements ApmToolkitInterface
     /**
      * Get provider-specific base URL environment variable name
      * 
-     * Override this in provider toolkits to return the provider-specific env var name.
+     * Override this in provider toolkit to return the provider-specific env var name.
      * Example: For TraceKit, return 'TRACEKIT_BASE_URL'
      * 
      * @return string|null Provider-specific env var name, or null to use default
@@ -160,7 +160,7 @@ abstract class AbstractApmToolkit implements ApmToolkitInterface
     /**
      * Get provider-specific service name environment variable name
      * 
-     * Override this in provider toolkits to return the provider-specific env var name.
+     * Override this in provider toolkit to return the provider-specific env var name.
      * Example: For TraceKit, return 'TRACEKIT_SERVICE_NAME'
      * 
      * @return string|null Provider-specific env var name, or null to use default
@@ -170,7 +170,7 @@ abstract class AbstractApmToolkit implements ApmToolkitInterface
     /**
      * Get default base URL for the provider
      * 
-     * Override this in provider toolkits to return the provider's default API base URL.
+     * Override this in provider toolkit to return the provider's default API base URL.
      * 
      * @return string Default base URL
      */

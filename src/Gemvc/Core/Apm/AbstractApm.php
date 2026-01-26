@@ -503,16 +503,11 @@ abstract class AbstractApm implements ApmInterface
      */
     private static function getBatchSendInterval(): int
     {
-        if (self::$batchSendInterval === null) {
-            $envValue = $_ENV['APM_SEND_INTERVAL'] ?? null;
-            if ($envValue !== null && is_numeric($envValue)) {
-                $interval = (int) $envValue;
-                self::$batchSendInterval = max(1, $interval); // Minimum 1 second
-            } else {
-                self::$batchSendInterval = 5; // Default 5 seconds
-            }
+        $envValue = 5; 
+        if(isset($_ENV['APM_SEND_INTERVAL']) && is_numeric($_ENV['APM_SEND_INTERVAL'])){
+            $envValue = (int)($_ENV['APM_SEND_INTERVAL']); 
         }
-        return self::$batchSendInterval;
+        return max(1, $envValue); // Minimum 1 second
     }
 
     /**
@@ -687,7 +682,9 @@ abstract class AbstractApm implements ApmInterface
             self::$lastBatchSendTime = microtime(true);
 
             // Always log successful sends to track trace counts
-            error_log("APM: Batch sent successfully - Provider: {$providerName}, Traces in batch: {$traceCount}, Total sent: {$totalSent}");
+            if (ProjectHelper::isDevEnvironment()) {
+                error_log("APM: Batch sent successfully - Provider: {$providerName}, Traces in batch: {$traceCount}, Total sent: {$totalSent}");
+            }
         } catch (\Throwable $e) {
             // Log error but don't clear batch (will retry on next interval)
             error_log("APM: Failed to send batch for provider {$providerName}: " . $e->getMessage());
