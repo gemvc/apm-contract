@@ -1,5 +1,100 @@
 # Release Notes
 
+## Version 1.5.1 - Performance Fix: Batch Send Interval Caching
+
+**Release Date:** 2026-01-26
+
+### Overview
+
+This release fixes a performance regression in the `getBatchSendInterval()` method where the environment variable was being re-read and re-parsed on every method call. The fix restores static caching to ensure the environment variable is parsed only once, improving performance during batch operations.
+
+### Bug Fixes
+
+#### Batch Send Interval Static Caching
+
+- **Fixed Performance Regression** - `getBatchSendInterval()` now uses static caching to avoid re-parsing `$_ENV['APM_SEND_INTERVAL']` on every call
+- **Lazy Initialization** - Environment variable is parsed once on first call and cached in static property
+- **Eliminated Dead Code** - Static property `$batchSendInterval` is now properly utilized instead of being declared but unused
+- **Improved Batch Performance** - Method calls at lines 574 and 615 during batch operations now use cached value instead of re-parsing
+
+**Before:**
+```php
+// Re-parsed on every call (performance regression)
+private static function getBatchSendInterval(): int
+{
+    $envValue = 5; 
+    if(isset($_ENV['APM_SEND_INTERVAL']) && is_numeric($_ENV['APM_SEND_INTERVAL'])){
+        $envValue = (int)($_ENV['APM_SEND_INTERVAL']); 
+    }
+    return max(1, $envValue);
+}
+```
+
+**After:**
+```php
+// Static caching - parsed once, cached for subsequent calls
+private static function getBatchSendInterval(): int
+{
+    // Use cached value if already parsed
+    if (self::$batchSendInterval !== null) {
+        return self::$batchSendInterval;
+    }
+
+    // Parse environment variable once and cache the result
+    $envValue = 5; 
+    if (isset($_ENV['APM_SEND_INTERVAL']) && is_numeric($_ENV['APM_SEND_INTERVAL'])) {
+        $envValue = (int) $_ENV['APM_SEND_INTERVAL']; 
+    }
+    
+    // Cache the parsed value (minimum 1 second)
+    self::$batchSendInterval = max(1, $envValue);
+    
+    return self::$batchSendInterval;
+}
+```
+
+### Changes
+
+#### AbstractApm
+
+- **Restored Static Caching** - `getBatchSendInterval()` now uses lazy initialization with static property caching
+- **Performance Optimization** - Environment variable parsing happens only once instead of on every method call
+- **Code Quality** - Static property `$batchSendInterval` is now properly utilized, eliminating dead code
+- **Updated Documentation** - Added docblock note about static caching behavior
+
+### Migration Guide
+
+**No breaking changes** - This release is fully backward compatible.
+
+**For Users:**
+- No action required - the fix is automatic
+- Improved performance during batch operations
+- All existing configurations continue to work as before
+
+**For Provider Developers:**
+- No changes required
+- Provider packages continue to work without modification
+
+### Performance Impact
+
+- **Reduced Overhead** - Eliminates repeated environment variable parsing during batch operations
+- **Faster Batch Checks** - `shouldSendBatch()` and `sendBatchIfNeeded()` methods now use cached interval value
+- **Better Scalability** - Improved performance under high trace volumes with frequent batch checks
+
+### Changelog
+
+**Fixed:**
+- Performance regression in `getBatchSendInterval()` method causing repeated environment variable parsing
+- Static property `$batchSendInterval` was declared but unused (dead code)
+- Restored static caching pattern for optimal performance
+
+**Performance:**
+- Environment variable `APM_SEND_INTERVAL` is now parsed only once and cached
+- Improved batch operation performance by eliminating redundant parsing
+- Faster batch send interval checks during high-frequency operations
+
+---
+
 ## Version 1.5.0 - Async Batch Sending
 
 **Release Date:** 2026-01-22
