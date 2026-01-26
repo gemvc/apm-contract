@@ -499,15 +499,27 @@ abstract class AbstractApm implements ApmInterface
      * Get batch send interval from environment variable
      * Default: 5 seconds
      * 
+     * Uses static caching to avoid re-parsing the environment variable on every call.
+     * 
      * @return int Interval in seconds
      */
     private static function getBatchSendInterval(): int
     {
-        $envValue = 5; 
-        if(isset($_ENV['APM_SEND_INTERVAL']) && is_numeric($_ENV['APM_SEND_INTERVAL'])){
-            $envValue = (int)($_ENV['APM_SEND_INTERVAL']); 
+        // Use cached value if already parsed
+        if (self::$batchSendInterval !== null) {
+            return self::$batchSendInterval;
         }
-        return max(1, $envValue); // Minimum 1 second
+
+        // Parse environment variable once and cache the result
+        $envValue = 5; 
+        if (isset($_ENV['APM_SEND_INTERVAL']) && is_numeric($_ENV['APM_SEND_INTERVAL'])) {
+            $envValue = (int) $_ENV['APM_SEND_INTERVAL']; 
+        }
+        
+        // Cache the parsed value (minimum 1 second)
+        self::$batchSendInterval = max(1, $envValue);
+        
+        return self::$batchSendInterval;
     }
 
     /**
@@ -775,4 +787,3 @@ abstract class AbstractApm implements ApmInterface
      */
     abstract protected function getBatchHeaders(): array;
 }
-
