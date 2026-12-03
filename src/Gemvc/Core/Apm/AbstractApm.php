@@ -84,11 +84,45 @@ abstract class AbstractApm implements ApmInterface
     protected array $rootSpan = [];
 
     /**
+     * Whether this APM instance has already been flushed (for idempotent flush())
+     * 
+     * @var bool
+     */
+    protected bool $flushed = false;
+
+    /**
+     * Default maximum number of traces queued per provider batch
+     */
+    private const DEFAULT_MAX_BATCH_SIZE = 50;
+
+    /**
      * Cached value of mt_getrandmax() for performance
      * 
      * @var float|null
      */
     private static ?float $cachedRandMax = null;
+
+    /**
+     * Cached result of Swoole/OpenSwoole runtime detection
+     * 
+     * @var bool|null
+     */
+    private static ?bool $isSwooleRuntime = null;
+
+    /**
+     * Cached maximum batch size from APM_MAX_BATCH_SIZE
+     * 
+     * @var int|null
+     */
+    private static ?int $maxBatchSize = null;
+
+    /**
+     * Custom batch transport callback (overrides default AsyncApiCall transport)
+     * Signature: function(string $endpoint, array $payload, array $headers): void
+     * 
+     * @var (callable(string, array<string, mixed>, array<string, string>): void)|null
+     */
+    private static $batchTransport = null;
 
     /**
      * Batched traces waiting to be sent
@@ -109,7 +143,7 @@ abstract class AbstractApm implements ApmInterface
      * Batch send interval in seconds (default: 5)
      * Configurable via APM_SEND_INTERVAL environment variable
      * 
-     * @var int
+     * @var int|null
      */
     private static ?int $batchSendInterval = null;
 
@@ -297,6 +331,16 @@ abstract class AbstractApm implements ApmInterface
     public function getTraceId(): ?string
     {
         return $this->traceId;
+    }
+
+    /**
+     * Check whether traces for this APM instance have already been flushed
+     * 
+     * @return bool
+     */
+    public function isFlushed(): bool
+    {
+        return $this->flushed;
     }
 
     /**
@@ -496,6 +540,54 @@ abstract class AbstractApm implements ApmInterface
     // ==========================================
 
     /**
+     * Set a custom transport callback for sending trace batches.
+     * Pass null to restore the default AsyncApiCall fire-and-forget transport.
+     * 
+     * @param (callable(string, array<string, mixed>, array<string, string>): void)|null $transport
+     * @return void
+     */
+    public static function setBatchTransport(?callable $transport): void
+    {
+        self::$batchTransport = $transport;
+    }
+
+    /**
+     * Check if running in a Swoole/OpenSwoole runtime (cached per process)
+     * 
+     * @return bool
+     */
+    public static function isSwooleRuntime(): bool
+    {
+        if (self::$isSwooleRuntime === null) {
+            self::$isSwooleRuntime = extension_loaded('openswoole') || extension_loaded('swoole');
+        }
+
+        return self::$isSwooleRuntime;
+    }
+
+    /**
+     * Get maximum batch size from APM_MAX_BATCH_SIZE environment variable.
+     * Default: 50, minimum: 1. Cached statically per process.
+     * 
+     * @return int Maximum number of traces queued per provider batch
+     */
+    private static function getMaxBatchSize(): int
+    {
+        if (self::$maxBatchSize !== null) {
+            return self::$maxBatchSize;
+        }
+
+        $envValue = self::DEFAULT_MAX_BATCH_SIZE;
+        if (isset($_ENV['APM_MAX_BATCH_SIZE']) && is_numeric($_ENV['APM_MAX_BATCH_SIZE'])) {
+            $envValue = (int) $_ENV['APM_MAX_BATCH_SIZE'];
+        }
+
+        self::$maxBatchSize = max(1, $envValue);
+
+        return self::$maxBatchSize;
+    }
+
+    /**
      * Get batch send interval from environment variable
      * Default: 5 seconds
      * 
@@ -541,12 +633,10 @@ abstract class AbstractApm implements ApmInterface
             self::$batchedTraces[$providerName] = [];
         }
 
-        // In Swoole: limit batch size to prevent unbounded memory growth
-        // Since batches aren't sent in Swoole (until flush), we need to limit accumulation
-        $isSwooleEnvironment = extension_loaded('openswoole') || extension_loaded('swoole');
-        $maxBatchSize = 50; // Maximum traces per batch in Swoole
+        // Enforce batch size cap across all runtimes (Swoole, FPM, Apache, CLI) to prevent unbounded memory growth
+        $maxBatchSize = self::getMaxBatchSize();
 
-        if ($isSwooleEnvironment && count(self::$batchedTraces[$providerName]) >= $maxBatchSize) {
+        if (count(self::$batchedTraces[$providerName]) >= $maxBatchSize) {
             // Drop oldest trace to make room (FIFO)
             array_shift(self::$batchedTraces[$providerName]);
             if (ProjectHelper::isDevEnvironment()) {
@@ -606,9 +696,7 @@ abstract class AbstractApm implements ApmInterface
     {
         // In Swoole: skip all batch operations to avoid any overhead
         // We rely on the explicit flush() called by OpenSwooleServer at the end of the request
-        $isSwooleEnvironment = extension_loaded('openswoole') || extension_loaded('swoole');
-
-        if ($isSwooleEnvironment) {
+        if (self::isSwooleRuntime()) {
             // In Swoole: Skip all batch operations (checking and sending)
             // This prevents any overhead and connection pool issues
             // Batches will accumulate (with size limit) but won't be sent until flush()
@@ -713,6 +801,11 @@ abstract class AbstractApm implements ApmInterface
      */
     private function sendBatchAsync(string $endpoint, array $payload, array $headers): void
     {
+        if (self::$batchTransport !== null) {
+            (self::$batchTransport)($endpoint, $payload, $headers);
+            return;
+        }
+
         try {
             $async = new \Gemvc\Http\AsyncApiCall();
 

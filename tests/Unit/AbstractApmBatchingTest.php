@@ -28,9 +28,22 @@ class AbstractApmBatchingTest extends TestCase
         $batchSendIntervalProperty = $reflection->getProperty('batchSendInterval');
         $batchSendIntervalProperty->setAccessible(true);
         $batchSendIntervalProperty->setValue(null, null);
+
+        // Clear maxBatchSize
+        $maxBatchSizeProperty = $reflection->getProperty('maxBatchSize');
+        $maxBatchSizeProperty->setAccessible(true);
+        $maxBatchSizeProperty->setValue(null, null);
+
+        // Clear isSwooleRuntime cache
+        $isSwooleRuntimeProperty = $reflection->getProperty('isSwooleRuntime');
+        $isSwooleRuntimeProperty->setAccessible(true);
+        $isSwooleRuntimeProperty->setValue(null, null);
+
+        // Clear custom batch transport
+        AbstractApm::setBatchTransport(null);
         
         // Clean up environment variables
-        unset($_ENV['APM_SEND_INTERVAL']);
+        unset($_ENV['APM_SEND_INTERVAL'], $_ENV['APM_MAX_BATCH_SIZE']);
         
         parent::tearDown();
     }
@@ -71,9 +84,7 @@ class AbstractApmBatchingTest extends TestCase
         $batchedTracesProperty = $abstractReflection->getProperty('batchedTraces');
         $batchedTracesProperty->setAccessible(true);
         $batchedTraces = $batchedTracesProperty->getValue();
-        if (isset($batchedTraces['TestProvider'])) {
-            $this->assertEmpty($batchedTraces['TestProvider']);
-        }
+        $this->assertArrayNotHasKey('TestProvider', $batchedTraces);
     }
     
     public function testAddTraceToBatchInitializesLastBatchSendTime(): void
@@ -275,9 +286,35 @@ class AbstractApmBatchingTest extends TestCase
     
     public function testSendBatchClearsBatchAfterSuccessfulSend(): void
     {
-        // This test would require mocking ApiCall, which is complex due to private method
-        // We'll test the batch clearing logic separately
-        $this->markTestSkipped('Requires ApiCall mocking - tested in integration tests');
+        $captured = [];
+        AbstractApm::setBatchTransport(function (string $endpoint, array $payload, array $headers) use (&$captured): void {
+            $captured = [
+                'endpoint' => $endpoint,
+                'payload' => $payload,
+                'headers' => $headers,
+            ];
+        });
+
+        $apm = new TestApmProvider(null, ['enabled' => true, 'apm_name' => 'TestProvider']);
+        $reflection = new ReflectionClass($apm);
+
+        $addMethod = $reflection->getMethod('addTraceToBatch');
+        $addMethod->setAccessible(true);
+        $addMethod->invoke($apm, ['trace_id' => 'trace-1']);
+
+        $sendMethod = $reflection->getMethod('sendBatch');
+        $sendMethod->setAccessible(true);
+        $sendMethod->invoke($apm);
+
+        $this->assertNotEmpty($captured);
+        $this->assertSame('https://test.example.com/api/traces', $captured['endpoint']);
+        $this->assertArrayHasKey('X-API-Key', $captured['headers']);
+
+        $abstractReflection = new ReflectionClass(AbstractApm::class);
+        $batchedTracesProperty = $abstractReflection->getProperty('batchedTraces');
+        $batchedTracesProperty->setAccessible(true);
+        $batchedTraces = $batchedTracesProperty->getValue();
+        $this->assertEmpty($batchedTraces['TestProvider'] ?? []);
     }
     
     public function testSendBatchWithEmptyTracesDoesNothing(): void
@@ -491,5 +528,92 @@ class AbstractApmBatchingTest extends TestCase
         $this->assertCount(2, $apm->capturedTraces);
         $this->assertEquals($trace1, $apm->capturedTraces[0]);
         $this->assertEquals($trace2, $apm->capturedTraces[1]);
+    }
+
+    public function testBatchSizeCapAppliesToAllRuntimesWithCustomEnvLimit(): void
+    {
+        $_ENV['APM_MAX_BATCH_SIZE'] = '3';
+
+        $apm = new TestApmProvider(null, ['enabled' => true, 'apm_name' => 'TestProvider']);
+        $reflection = new ReflectionClass($apm);
+        $addMethod = $reflection->getMethod('addTraceToBatch');
+        $addMethod->setAccessible(true);
+
+        for ($i = 1; $i <= 5; $i++) {
+            $addMethod->invoke($apm, ['trace_id' => "trace-{$i}"]);
+        }
+
+        $abstractReflection = new ReflectionClass(AbstractApm::class);
+        $batchedTracesProperty = $abstractReflection->getProperty('batchedTraces');
+        $batchedTracesProperty->setAccessible(true);
+        $batchedTraces = $batchedTracesProperty->getValue();
+
+        $this->assertCount(3, $batchedTraces['TestProvider']);
+        // Oldest traces (1 and 2) were evicted FIFO
+        $this->assertSame('trace-3', $batchedTraces['TestProvider'][0]['trace_id']);
+        $this->assertSame('trace-4', $batchedTraces['TestProvider'][1]['trace_id']);
+        $this->assertSame('trace-5', $batchedTraces['TestProvider'][2]['trace_id']);
+    }
+
+    public function testBatchSizeCapMinimumIsOne(): void
+    {
+        $_ENV['APM_MAX_BATCH_SIZE'] = '0';
+
+        $apm = new TestApmProvider(null, ['enabled' => true, 'apm_name' => 'TestProvider']);
+        $reflection = new ReflectionClass($apm);
+        $addMethod = $reflection->getMethod('addTraceToBatch');
+        $addMethod->setAccessible(true);
+
+        $addMethod->invoke($apm, ['trace_id' => 'trace-1']);
+        $addMethod->invoke($apm, ['trace_id' => 'trace-2']);
+
+        $abstractReflection = new ReflectionClass(AbstractApm::class);
+        $batchedTracesProperty = $abstractReflection->getProperty('batchedTraces');
+        $batchedTracesProperty->setAccessible(true);
+        $batchedTraces = $batchedTracesProperty->getValue();
+
+        $this->assertCount(1, $batchedTraces['TestProvider']);
+        $this->assertSame('trace-2', $batchedTraces['TestProvider'][0]['trace_id']);
+    }
+
+    public function testBatchTransportExceptionRetainsBatchForRetry(): void
+    {
+        AbstractApm::setBatchTransport(function (): void {
+            throw new \RuntimeException('Simulated transport failure');
+        });
+
+        $apm = new TestApmProvider(null, ['enabled' => true, 'apm_name' => 'TestProvider']);
+        $reflection = new ReflectionClass($apm);
+
+        $addMethod = $reflection->getMethod('addTraceToBatch');
+        $addMethod->setAccessible(true);
+        $addMethod->invoke($apm, ['trace_id' => 'trace-retry']);
+
+        $sendMethod = $reflection->getMethod('sendBatch');
+        $sendMethod->setAccessible(true);
+        $sendMethod->invoke($apm);
+
+        $abstractReflection = new ReflectionClass(AbstractApm::class);
+        $batchedTracesProperty = $abstractReflection->getProperty('batchedTraces');
+        $batchedTracesProperty->setAccessible(true);
+        $batchedTraces = $batchedTracesProperty->getValue();
+
+        $this->assertCount(1, $batchedTraces['TestProvider']);
+        $this->assertSame('trace-retry', $batchedTraces['TestProvider'][0]['trace_id']);
+    }
+
+    public function testIsSwooleRuntimeCachesDetectionResult(): void
+    {
+        $expected = extension_loaded('openswoole') || extension_loaded('swoole');
+        $this->assertSame($expected, AbstractApm::isSwooleRuntime());
+
+        $abstractReflection = new ReflectionClass(AbstractApm::class);
+        $prop = $abstractReflection->getProperty('isSwooleRuntime');
+        $prop->setAccessible(true);
+        $this->assertSame($expected, $prop->getValue());
+
+        // Verify subsequent calls return the cached value
+        $prop->setValue(null, !$expected);
+        $this->assertSame(!$expected, AbstractApm::isSwooleRuntime());
     }
 }

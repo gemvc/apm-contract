@@ -1,5 +1,33 @@
 # Release Notes
 
+## Version 1.6.0 - Factory Caching, Custom Transport, Idempotent Flush State & Universal Batch Cap
+
+**Release Date:** 2026-12-03
+
+### Overview
+
+This release optimizes hot-path APM factory and runtime detection, improves testability and extensibility with injectable factory and batch transport hooks, adds shared idempotent flush state (`$flushed` / `isFlushed()`), and enforces a configurable `APM_MAX_BATCH_SIZE` cap across all PHP runtimes.
+
+### New Features & Improvements
+
+#### `ApmFactory` Lookup Caching & Custom Factory Hook
+- **Static Lookup Caching** - `ApmFactory::isEnabled()` and provider class resolution in `ApmFactory::create()` are now cached statically, avoiding repeated `$_ENV` parsing and `class_exists()` autoloader lookups on every request.
+- **`ApmFactory::setCustomFactory(?callable $factory)`** - Allows injecting a custom factory callback for testing or custom provider instantiation, or passing `null` to restore default auto-discovery.
+- **`ApmFactory::resetCache()`** - Resets all static lookup caches (`isEnabled`, resolved provider classes) and any custom factory override.
+
+#### `AbstractApm` Batch Transport, Flush State, Universal Batch Cap & Runtime Caching
+- **`AbstractApm::setBatchTransport(?callable $transport)`** - Allows overriding the default `AsyncApiCall` fire-and-forget transport with a custom callback `(string $endpoint, array $payload, array $headers): void` (pass `null` to restore default).
+- **Idempotent Flush State (`$flushed` / `isFlushed()`)** - Added `protected bool $flushed = false` and `public function isFlushed(): bool` so providers can implement idempotent `flush()` cleanly across all runtimes.
+- **Universal `APM_MAX_BATCH_SIZE` Cap** - `addTraceToBatch()` now enforces the FIFO batch size cap across **all** runtimes (Swoole, PHP-FPM, Apache, CLI) instead of Swoole-only. Configurable via `APM_MAX_BATCH_SIZE` (default: `50`, minimum: `1`).
+- **Cached `AbstractApm::isSwooleRuntime()`** - Caches `extension_loaded('openswoole') || extension_loaded('swoole')` once per process.
+
+### Migration Guide
+
+**No breaking changes** - This release is fully backward compatible.
+- Tests that mutate `$_ENV['APM_NAME']` or `$_ENV['APM_ENABLED']` between test cases should call `ApmFactory::resetCache()` in `setUp()` / `tearDown()`.
+
+---
+
 ## Version 1.5.1 - Performance Fix: Batch Send Interval Caching
 
 **Release Date:** 2026-01-26

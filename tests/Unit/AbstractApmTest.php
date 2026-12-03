@@ -186,6 +186,7 @@ class AbstractApmTest extends TestCase
     
     public function testConstructorAcceptsOneAsTrueForEnabled(): void
     {
+        \Gemvc\Core\Apm\ApmFactory::resetCache();
         $_ENV['APM_ENABLED'] = '1';
         // Note: TestApmProvider's loadConfiguration() overrides with default true,
         // but we can verify the constructor parsing works by checking the factory
@@ -196,6 +197,21 @@ class AbstractApmTest extends TestCase
         
         // Verify factory accepts '1' as true (which uses same parsing logic)
         $this->assertNotNull(\Gemvc\Core\Apm\ApmFactory::isEnabled());
+        \Gemvc\Core\Apm\ApmFactory::resetCache();
+    }
+
+    public function testIsFlushedDefaultsToFalseAndReflectsFlushedProperty(): void
+    {
+        $apm = new class(null, ['enabled' => true]) extends TestApmProvider {
+            public function markFlushed(): void
+            {
+                $this->flushed = true;
+            }
+        };
+
+        $this->assertFalse($apm->isFlushed());
+        $apm->markFlushed();
+        $this->assertTrue($apm->isFlushed());
     }
     
     /**
