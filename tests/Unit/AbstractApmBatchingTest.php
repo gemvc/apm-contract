@@ -39,6 +39,16 @@ class AbstractApmBatchingTest extends TestCase
         $isSwooleRuntimeProperty->setAccessible(true);
         $isSwooleRuntimeProperty->setValue(null, null);
 
+        // Clear isShortLivedSapi cache
+        $isShortLivedSapiProperty = $reflection->getProperty('isShortLivedSapi');
+        $isShortLivedSapiProperty->setAccessible(true);
+        $isShortLivedSapiProperty->setValue(null, null);
+
+        // Clear batchFlushers
+        $batchFlushersProperty = $reflection->getProperty('batchFlushers');
+        $batchFlushersProperty->setAccessible(true);
+        $batchFlushersProperty->setValue(null, []);
+
         // Clear custom batch transport
         AbstractApm::setBatchTransport(null);
         
@@ -615,5 +625,96 @@ class AbstractApmBatchingTest extends TestCase
         // Verify subsequent calls return the cached value
         $prop->setValue(null, !$expected);
         $this->assertSame(!$expected, AbstractApm::isSwooleRuntime());
+    }
+
+    public function testSendBatchIfNeededFlushesImmediatelyInShortLivedSapi(): void
+    {
+        $sent = [];
+        AbstractApm::setBatchTransport(function (string $endpoint, array $payload, array $headers) use (&$sent): void {
+            $sent[] = ['endpoint' => $endpoint, 'payload' => $payload, 'headers' => $headers];
+        });
+
+        $abstractReflection = new ReflectionClass(AbstractApm::class);
+        $shortLivedProp = $abstractReflection->getProperty('isShortLivedSapi');
+        $shortLivedProp->setAccessible(true);
+        $shortLivedProp->setValue(null, true);
+
+        $apm = new TestApmProvider(null, ['enabled' => true, 'apm_name' => 'TestProvider']);
+        $reflection = new ReflectionClass($apm);
+
+        $addMethod = $reflection->getMethod('addTraceToBatch');
+        $addMethod->setAccessible(true);
+        $addMethod->invoke($apm, ['trace_id' => 'fpm-trace-1']);
+
+        // Even though APM_SEND_INTERVAL (5s) has NOT elapsed, short-lived SAPI must send immediately
+        $sendIfNeededMethod = $reflection->getMethod('sendBatchIfNeeded');
+        $sendIfNeededMethod->setAccessible(true);
+        $sendIfNeededMethod->invoke($apm);
+
+        $this->assertCount(1, $sent);
+        $batchedTracesProp = $abstractReflection->getProperty('batchedTraces');
+        $batchedTracesProp->setAccessible(true);
+        $batched = $batchedTracesProp->getValue();
+        $this->assertEmpty($batched['TestProvider']);
+    }
+
+    public function testForceSendAllBatchesSendsQueuedTracesViaRegisteredFlusher(): void
+    {
+        $sent = [];
+        AbstractApm::setBatchTransport(function (string $endpoint, array $payload, array $headers) use (&$sent): void {
+            $sent[] = ['endpoint' => $endpoint, 'payload' => $payload, 'headers' => $headers];
+        });
+
+        $apm = new TestApmProvider(null, ['enabled' => true, 'apm_name' => 'TestProvider']);
+        $reflection = new ReflectionClass($apm);
+
+        $registerMethod = $reflection->getMethod('registerBatchFlusher');
+        $registerMethod->setAccessible(true);
+        $registerMethod->invoke(
+            $apm,
+            'https://example.test/v1/traces',
+            ['X-API-Key' => 'secret'],
+            static fn(array $traces): array => ['traces' => $traces]
+        );
+
+        $addMethod = $reflection->getMethod('addTraceToBatch');
+        $addMethod->setAccessible(true);
+        $addMethod->invoke($apm, ['trace_id' => 'worker-trace-1']);
+
+        AbstractApm::forceSendAllBatches();
+
+        $this->assertCount(1, $sent);
+        $this->assertSame('https://example.test/v1/traces', $sent[0]['endpoint']);
+        $this->assertSame(['X-API-Key' => 'secret'], $sent[0]['headers']);
+        $this->assertCount(1, $sent[0]['payload']['traces']);
+
+        $abstractReflection = new ReflectionClass(AbstractApm::class);
+        $batchedTracesProp = $abstractReflection->getProperty('batchedTraces');
+        $batchedTracesProp->setAccessible(true);
+        $this->assertSame([], $batchedTracesProp->getValue());
+    }
+
+    public function testStandaloneDestructorAutoFlushesOnce(): void
+    {
+        $flushCount = 0;
+        $provider = new class($flushCount) extends TestApmProvider {
+            private int $counter;
+            public function __construct(int &$flushCount)
+            {
+                $this->counter = &$flushCount;
+                parent::__construct(null, ['enabled' => true, 'apm_name' => 'TestProvider']);
+            }
+            public function flush(): void
+            {
+                if ($this->flushed) {
+                    return;
+                }
+                $this->flushed = true;
+                $this->counter++;
+            }
+        };
+
+        unset($provider);
+        $this->assertSame(1, $flushCount);
     }
 }

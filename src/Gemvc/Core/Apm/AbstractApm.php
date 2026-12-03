@@ -110,6 +110,21 @@ abstract class AbstractApm implements ApmInterface
     private static ?bool $isSwooleRuntime = null;
 
     /**
+     * Cached result of short-lived HTTP SAPI detection (PHP-FPM, Apache, CGI, etc.)
+     * 
+     * @var bool|null
+     */
+    private static ?bool $isShortLivedSapi = null;
+
+    /**
+     * Stateless batch flushers registered per provider name for shutdown flushing.
+     * Must NOT capture $this or Request instances.
+     * 
+     * @var array<string, array{endpoint: string, headers: array<string, string>, builder: callable(array<int, array<string, mixed>>): array<string, mixed>}>
+     */
+    private static array $batchFlushers = [];
+
+    /**
      * Cached maximum batch size from APM_MAX_BATCH_SIZE
      * 
      * @var int|null
@@ -205,21 +220,53 @@ abstract class AbstractApm implements ApmInterface
     }
 
     /**
+     * Destructor - Auto-flushes standalone APM instances (CLI/background jobs without Request)
+     * that were not explicitly flushed, without using register_shutdown_function().
+     */
+    public function __destruct()
+    {
+        if ($this->request === null && !$this->flushed && $this->isEnabled()) {
+            try {
+                $this->flush();
+            } catch (\Throwable $e) {
+                if (ProjectHelper::isDevEnvironment()) {
+                    error_log('APM: Destructor flush failed: ' . $e->getMessage());
+                }
+            }
+        }
+    }
+
+    /**
      * Force send all batched traces on shutdown (static method)
-     * This should be called from shutdown handlers or server shutdown events
+     * This should be called from shutdown handlers or server/worker shutdown events.
+     * Uses stateless provider flushers registered via registerBatchFlusher() when available.
      * 
      * @return void
      */
     public static function forceSendAllBatches(): void
     {
-        // This is a best-effort attempt - we can't access provider instances here
-        // So we just clear the batches to avoid memory leaks
-        // Actual sending should happen via time-based intervals or explicit flush calls
         foreach (self::$batchedTraces as $providerName => $traces) {
-            if (!empty($traces) && ProjectHelper::isDevEnvironment()) {
+            if (empty($traces)) {
+                continue;
+            }
+
+            $flusher = self::$batchFlushers[$providerName] ?? null;
+            if ($flusher !== null && $flusher['endpoint'] !== '') {
+                try {
+                    $batchPayload = ($flusher['builder'])($traces);
+                    if (!empty($batchPayload)) {
+                        self::dispatchBatchPayload($flusher['endpoint'], $batchPayload, $flusher['headers']);
+                        self::$totalTracesSent[$providerName] = (self::$totalTracesSent[$providerName] ?? 0) + count($traces);
+                        self::$lastBatchSendTime = microtime(true);
+                    }
+                } catch (\Throwable $e) {
+                    error_log("APM: Failed to force-send batch on shutdown for {$providerName}: " . $e->getMessage());
+                }
+            } elseif (ProjectHelper::isDevEnvironment()) {
                 error_log("APM: Warning - {$providerName} has " . count($traces) . " unsent traces on shutdown");
             }
         }
+
         // Clear batches on shutdown to prevent memory leaks
         self::$batchedTraces = [];
     }
@@ -566,6 +613,44 @@ abstract class AbstractApm implements ApmInterface
     }
 
     /**
+     * Check if running in a short-lived HTTP SAPI (PHP-FPM, Apache, CGI, LiteSpeed, etc.)
+     * where static memory is destroyed at the end of each request.
+     *
+     * @return bool
+     */
+    public static function isShortLivedSapi(): bool
+    {
+        if (self::$isShortLivedSapi === null) {
+            self::$isShortLivedSapi = in_array(
+                PHP_SAPI,
+                ['fpm-fcgi', 'cgi-fcgi', 'apache2handler', 'apache2filter', 'litespeed', 'cli-server', 'embed'],
+                true
+            );
+        }
+
+        return self::$isShortLivedSapi;
+    }
+
+    /**
+     * Register a stateless batch flusher for this provider so forceSendAllBatches()
+     * can transmit remaining queued traces on worker/process shutdown without retaining $this.
+     *
+     * @param string $endpoint API endpoint URL
+     * @param array<string, string> $headers HTTP headers
+     * @param callable(array<int, array<string, mixed>>): array<string, mixed> $payloadBuilder Stateless payload builder
+     * @return void
+     */
+    protected function registerBatchFlusher(string $endpoint, array $headers, callable $payloadBuilder): void
+    {
+        $providerName = $this->apmName ?? 'unknown';
+        self::$batchFlushers[$providerName] = [
+            'endpoint' => $endpoint,
+            'headers' => $headers,
+            'builder' => $payloadBuilder,
+        ];
+    }
+
+    /**
      * Get maximum batch size from APM_MAX_BATCH_SIZE environment variable.
      * Default: 50, minimum: 1. Cached statically per process.
      * 
@@ -703,6 +788,13 @@ abstract class AbstractApm implements ApmInterface
             return;
         }
 
+        // In short-lived HTTP SAPIs (PHP-FPM, Apache, CGI, etc.), static memory is destroyed
+        // at the end of each request — waiting for APM_SEND_INTERVAL would drop 100% of traces.
+        if (self::isShortLivedSapi()) {
+            $this->sendBatch();
+            return;
+        }
+
         if (!$this->shouldSendBatch()) {
             // Log in dev environment to help debug batching
             if (ProjectHelper::isDevEnvironment()) {
@@ -792,7 +884,8 @@ abstract class AbstractApm implements ApmInterface
     }
 
     /**
-     * Send batch via AsyncApiCall (Fire-and-Forget)
+     * Send batch via AsyncApiCall (Fire-and-Forget) or custom transport.
+     * Exceptions propagate to sendBatch() so failed batches are retained for retry.
      * 
      * @param string $endpoint API endpoint URL
      * @param array<string, mixed> $payload Batch payload
@@ -801,33 +894,39 @@ abstract class AbstractApm implements ApmInterface
      */
     private function sendBatchAsync(string $endpoint, array $payload, array $headers): void
     {
+        self::dispatchBatchPayload($endpoint, $payload, $headers);
+    }
+
+    /**
+     * Dispatch a batch payload via custom transport or AsyncApiCall (fire-and-forget).
+     *
+     * @param string $endpoint API endpoint URL
+     * @param array<string, mixed> $payload Batch payload
+     * @param array<string, string> $headers HTTP headers
+     * @return void
+     */
+    private static function dispatchBatchPayload(string $endpoint, array $payload, array $headers): void
+    {
         if (self::$batchTransport !== null) {
             (self::$batchTransport)($endpoint, $payload, $headers);
             return;
         }
 
-        try {
-            $async = new \Gemvc\Http\AsyncApiCall();
+        $async = new \Gemvc\Http\AsyncApiCall();
 
-            // Set timeouts (5s connect, 10s total) - keeps it short for APM
-            $async->setTimeouts(5, 10);
+        // Set timeouts (5s connect, 10s total) - keeps it short for APM
+        $async->setTimeouts(5, 10);
 
-            // Add POST request with automatic JSON encoding
-            // The header 'Content-Type: application/json' is automatically handled by addPost
-            $async->addPost('apm_batch_send', $endpoint, $payload, $headers);
+        // Add POST request with automatic JSON encoding
+        // The header 'Content-Type: application/json' is automatically handled by addPost
+        $async->addPost('apm_batch_send', $endpoint, $payload, $headers);
 
-            // Fire and forget - executes in background without blocking
-            $async->fireAndForget();
+        // Fire and forget - executes in background without blocking
+        $async->fireAndForget();
 
-            // Log successful initiation in dev environment
-            if (ProjectHelper::isDevEnvironment()) {
-                error_log("APM: Async batch sending initiated for " . count($payload) . " traces");
-            }
-        } catch (\Throwable $e) {
-            // Silently fail - don't let APM break the application
-            if (ProjectHelper::isDevEnvironment()) {
-                error_log("APM: Async batch send failed to initiate: " . $e->getMessage());
-            }
+        // Log successful initiation in dev environment
+        if (ProjectHelper::isDevEnvironment()) {
+            error_log("APM: Async batch sending initiated for " . count($payload) . " traces");
         }
     }
 
