@@ -775,9 +775,9 @@ This package uses PHPStan stubs for development to avoid circular dependencies w
 
 To add a new APM provider:
 
-1. Create a new package following the structure above
-2. Submit a PR to `apm-contracts` to register your provider in `ApmFactory`
-3. Update documentation with your provider's configuration
+1. Create a package that implements `ApmInterface`.
+2. Discover it with `APM_NAME` / the existing factory rules. Do not register providers inside `ApmFactory` by pull request.
+3. Document the provider's configuration in that package.
 
 ## 📄 License
 
